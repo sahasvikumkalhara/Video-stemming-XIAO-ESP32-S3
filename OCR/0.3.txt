@@ -1,0 +1,280 @@
+#include "esp_camera.h"
+#include <WiFi.h>
+#include <WebServer.h>
+#include <WiFiClient.h>
+
+// Access Point credentials
+const char* ap_ssid = "ESP32-OCR-CAM";
+const char* ap_password = ""; // Leave empty for open network
+
+// Camera pins for XIAO ESP32S3
+#define PWDN_GPIO_NUM     -1
+#define RESET_GPIO_NUM    -1
+#define XCLK_GPIO_NUM     10
+#define SIOD_GPIO_NUM     40
+#define SIOC_GPIO_NUM     39
+#define Y9_GPIO_NUM       48
+#define Y8_GPIO_NUM       11
+#define Y7_GPIO_NUM       12
+#define Y6_GPIO_NUM       14
+#define Y5_GPIO_NUM       16
+#define Y4_GPIO_NUM       18
+#define Y3_GPIO_NUM       17
+#define Y2_GPIO_NUM       15
+#define VSYNC_GPIO_NUM    38
+#define HREF_GPIO_NUM     47
+#define PCLK_GPIO_NUM     13
+
+WebServer server(80);
+
+// Simple status page for Android app connection
+void handleRoot() {
+  String html = "<!DOCTYPE html><html>";
+  html += "<head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">";
+  html += "<style>body{font-family:Arial;text-align:center;padding:20px;background:#f5f5f5;}";
+  html += ".status{background:white;padding:30px;border-radius:10px;box-shadow:0 2px 10px rgba(0,0,0,0.1);max-width:400px;margin:50px auto;}";
+  html += ".stream-url{background:#e8f4f8;padding:15px;border-radius:5px;margin:20px 0;font-family:monospace;word-break:break-all;}";
+  html += "h1{color:#333;margin-bottom:10px;}";
+  html += ".info{color:#666;margin:10px 0;text-align:left;}";
+  html += "</style></head>";
+  html += "<body>";
+  html += "<div class='status'>";
+  html += "<h1>📱 ESP32 OCR Camera</h1>";
+  html += "<p>Ready for Android App Connection</p>";
+  html += "<div class='stream-url'>";
+  html += "Stream URL:<br>http://" + WiFi.softAPIP().toString() + "/stream";
+  html += "</div>";
+  html += "<div class='info'>";
+  html += "<strong>Network:</strong> " + String(ap_ssid) + "<br>";
+  html += "<strong>Resolution:</strong> " + String(psramFound() ? "800x600" : "640x480") + "<br>";
+  html += "<strong>Quality:</strong> OCR Optimized<br>";
+  html += "<strong>Status:</strong> <span style='color:green'>Online ✓</span>";
+  html += "</div>";
+  html += "</div>";
+  html += "</body></html>";
+  
+  server.send(200, "text/html", html);
+}
+
+// OCR-optimized streaming for Android app
+void handleStream() {
+  WiFiClient client = server.client();
+  
+  // Optimize for mobile app connections
+  client.setNoDelay(true);
+  
+  String response = "HTTP/1.1 200 OK\r\n";
+  response += "Content-Type: multipart/x-mixed-replace; boundary=frame\r\n";
+  response += "Cache-Control: no-cache\r\n";
+  response += "Access-Control-Allow-Origin: *\r\n"; // Allow cross-origin for apps
+  response += "Connection: keep-alive\r\n\r\n";
+  server.sendContent(response);
+
+  Serial.println("Android app connected to stream");
+
+  while (client.connected()) {
+    camera_fb_t * fb = esp_camera_fb_get();
+    if (!fb) {
+      Serial.println("Camera capture failed");
+      break;
+    }
+
+    // Send high-quality frames for OCR processing
+    if (fb->len > 1000) {
+      String part = "--frame\r\n";
+      part += "Content-Type: image/jpeg\r\n";
+      part += "Content-Length: " + String(fb->len) + "\r\n\r\n";
+      
+      client.print(part);
+      
+      // Send image data efficiently for mobile app
+      size_t remaining = fb->len;
+      const uint8_t* ptr = fb->buf;
+      const size_t chunk_size = 1024; // 1KB chunks for mobile compatibility
+      
+      while (remaining > 0 && client.connected()) {
+        size_t to_send = (remaining > chunk_size) ? chunk_size : remaining;
+        size_t sent = client.write(ptr, to_send);
+        if (sent == 0) break;
+        ptr += sent;
+        remaining -= sent;
+      }
+      
+      client.print("\r\n");
+    }
+    
+    esp_camera_fb_return(fb);
+    
+    // Smooth frame rate for OCR app (15 FPS)
+    delay(67); // ~15 FPS for good balance between quality and responsiveness
+  }
+  
+  Serial.println("Android app disconnected");
+}
+
+// Health check endpoint for Android app
+void handleStatus() {
+  String status = "{";
+  status += "\"status\":\"online\",";
+  status += "\"resolution\":\"" + String(psramFound() ? "800x600" : "640x480") + "\",";
+  status += "\"quality\":\"ocr_optimized\",";
+  status += "\"stream_url\":\"http://" + WiFi.softAPIP().toString() + "/stream\"";
+  status += "}";
+  
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.send(200, "application/json", status);
+}
+
+void setup() {
+  Serial.begin(115200);
+  Serial.setDebugOutput(false);
+  Serial.println();
+  Serial.println("ESP32-S3 OCR Video Stream for Android App");
+
+  // Set CPU frequency for optimal performance
+  setCpuFrequencyMhz(240);
+  
+  // Camera configuration optimized for OCR streaming
+  camera_config_t config;
+  config.ledc_channel = LEDC_CHANNEL_0;
+  config.ledc_timer = LEDC_TIMER_0;
+  config.pin_d0 = Y2_GPIO_NUM;
+  config.pin_d1 = Y3_GPIO_NUM;
+  config.pin_d2 = Y4_GPIO_NUM;
+  config.pin_d3 = Y5_GPIO_NUM;
+  config.pin_d4 = Y6_GPIO_NUM;
+  config.pin_d5 = Y7_GPIO_NUM;
+  config.pin_d6 = Y8_GPIO_NUM;
+  config.pin_d7 = Y9_GPIO_NUM;
+  config.pin_xclk = XCLK_GPIO_NUM;
+  config.pin_pclk = PCLK_GPIO_NUM;
+  config.pin_vsync = VSYNC_GPIO_NUM;
+  config.pin_href = HREF_GPIO_NUM;
+  config.pin_sscb_sda = SIOD_GPIO_NUM;
+  config.pin_sscb_scl = SIOC_GPIO_NUM;
+  config.pin_pwdn = PWDN_GPIO_NUM;
+  config.pin_reset = RESET_GPIO_NUM;
+  config.xclk_freq_hz = 20000000;
+  config.pixel_format = PIXFORMAT_JPEG;
+  config.grab_mode = CAMERA_GRAB_LATEST; // Always get latest frame for real-time OCR
+
+  // OCR streaming settings - balance quality and performance
+  if(psramFound()){
+    Serial.println("PSRAM found - using high resolution for OCR");
+    config.frame_size = FRAMESIZE_SVGA; // 800x600 - Perfect for OCR text clarity
+    config.jpeg_quality = 8; // Good quality with reasonable file size for streaming
+    config.fb_count = 2; // Double buffering for smooth streaming
+    config.fb_location = CAMERA_FB_IN_PSRAM;
+  } else {
+    Serial.println("PSRAM not found - using VGA for OCR");
+    config.frame_size = FRAMESIZE_VGA; // 640x480 - Good OCR resolution
+    config.jpeg_quality = 10; // Balanced quality for streaming
+    config.fb_count = 1;
+    config.fb_location = CAMERA_FB_IN_DRAM;
+  }
+
+  // Initialize camera
+  esp_err_t err = esp_camera_init(&config);
+  if (err != ESP_OK) {
+    Serial.printf("Camera init failed with error 0x%x", err);
+    return;
+  }
+
+  // OCR-optimized sensor settings for Android app
+  sensor_t * s = esp_camera_sensor_get();
+  if (s != NULL) {
+    // Frame size for OCR
+    if(psramFound()) {
+      s->set_framesize(s, FRAMESIZE_SVGA); // 800x600
+    } else {
+      s->set_framesize(s, FRAMESIZE_VGA); // 640x480
+    }
+    
+    // Image quality optimized for OCR streaming
+    s->set_quality(s, 8); // Good quality for streaming
+    s->set_brightness(s, 0); // Neutral brightness
+    s->set_contrast(s, 2); // High contrast for text clarity
+    s->set_saturation(s, -1); // Reduced saturation for better text recognition
+    s->set_sharpness(s, 2); // Maximum sharpness for crisp text
+    
+    // Stable exposure for consistent OCR
+    s->set_exposure_ctrl(s, 1); // Auto exposure
+    s->set_aec2(s, 1); // Enhanced auto exposure
+    s->set_ae_level(s, 0); // Neutral exposure level
+    s->set_aec_value(s, 400); // Moderate exposure for documents
+    
+    // White balance for various document types
+    s->set_whitebal(s, 1); // Auto white balance
+    s->set_awb_gain(s, 1);
+    s->set_wb_mode(s, 0); // Auto mode
+    
+    // Gain control for indoor OCR use
+    s->set_gain_ctrl(s, 1); // Auto gain
+    s->set_agc_gain(s, 8); // Moderate gain for indoor lighting
+    s->set_gainceiling(s, (gainceiling_t)2); // Reasonable gain ceiling
+    
+    // OCR-specific optimizations
+    s->set_hmirror(s, 0); // No horizontal mirror - preserve text orientation
+    s->set_vflip(s, 0); // No vertical flip - preserve text orientation
+    s->set_dcw(s, 0); // No downsize - maintain full resolution
+    s->set_bpc(s, 1); // Bad pixel correction for cleaner text
+    s->set_wpc(s, 1); // White pixel correction
+    s->set_raw_gma(s, 1); // Gamma correction for better contrast
+    s->set_lenc(s, 1); // Lens correction for edge sharpness
+    s->set_special_effect(s, 0); // No effects - natural image for OCR
+    
+    Serial.println("Camera optimized for OCR streaming to Android app");
+  }
+
+  // WiFi setup for Android app connection
+  WiFi.setSleep(false);
+  WiFi.setTxPower(WIFI_POWER_19_5dBm);
+
+  Serial.println("Setting up Access Point for Android app...");
+  WiFi.softAP(ap_ssid, ap_password);
+
+  IPAddress IP = WiFi.softAPIP();
+  Serial.println("OCR Camera Access Point ready for Android app!");
+  Serial.print("Network Name: ");
+  Serial.println(ap_ssid);
+  Serial.println("Network is OPEN (no password required)");
+  
+  Serial.println("\n=== Android App Connection Info ===");
+  Serial.print("WiFi Network: ");
+  Serial.println(ap_ssid);
+  Serial.print("Stream URL: http://");
+  Serial.print(IP);
+  Serial.println("/stream");
+  Serial.print("Status URL: http://");
+  Serial.print(IP);
+  Serial.println("/status");
+  Serial.println("=====================================\n");
+  
+  // Print OCR streaming specs
+  Serial.println("=== OCR Streaming Specifications ===");
+  Serial.print("Resolution: ");
+  Serial.println(psramFound() ? "800x600 (SVGA)" : "640x480 (VGA)");
+  Serial.println("JPEG Quality: Optimized for streaming (8-10)");
+  Serial.println("Frame Rate: ~15 FPS");
+  Serial.println("Format: MJPEG stream");
+  Serial.println("Text Optimization: High contrast, sharp edges");
+  Serial.println("Orientation: Preserved for OCR");
+  Serial.println("Cross-Origin: Enabled for Android apps");
+  Serial.println("=====================================\n");
+
+  // Setup web server routes
+  server.on("/", handleRoot);
+  server.on("/stream", handleStream);
+  server.on("/status", handleStatus);
+
+  // Start server
+  server.begin();
+  
+  Serial.println("ESP32 OCR Camera ready for Android app connection!");
+  Serial.println("Connect your Android device to WiFi: " + String(ap_ssid));
+  Serial.println("Use stream URL in your OCR app: http://" + IP.toString() + "/stream");
+}
+
+void loop() {
+  server.handleClient();
+}
